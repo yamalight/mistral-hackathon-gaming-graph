@@ -38,14 +38,29 @@ await Bun.$`mkdir -p ${reviewsDir} ${infoDir}`;
 for (const game of games) {
   console.log(`Fetching data for ${game.name} (${game.appId})...`);
 
-  // Fetch reviews
-  const reviewData = await getReviewsForApp(game.appId, '*');
-  if (!reviewData.success) {
-    console.error(`Failed to fetch reviews for ${game.name}`);
-  } else {
-    console.log(`Got ${reviewData.reviews.length} reviews for ${game.name}`);
+  // Fetch reviews (paginate until we have at least 100)
+  const allReviews: SteamReviewsResponse['reviews'] = [];
+  let cursor = '*';
+  let failed = false;
+  while (allReviews.length < 100) {
+    const reviewData = await getReviewsForApp(game.appId, cursor);
+    if (!reviewData.success) {
+      console.error(`Failed to fetch reviews for ${game.name}`);
+      failed = true;
+      break;
+    }
+    allReviews.push(...reviewData.reviews);
+    console.log(`Fetched ${reviewData.reviews.length} reviews (total: ${allReviews.length}) for ${game.name}`);
+    // No more reviews available
+    if (reviewData.reviews.length === 0 || reviewData.cursor === cursor) {
+      break;
+    }
+    cursor = reviewData.cursor;
+  }
+  if (!failed && allReviews.length > 0) {
+    console.log(`Got ${allReviews.length} reviews for ${game.name}`);
     const reviewsPath = `${reviewsDir}/${game.appId}.json`;
-    await Bun.write(reviewsPath, JSON.stringify(reviewData.reviews, null, 2));
+    await Bun.write(reviewsPath, JSON.stringify(allReviews, null, 2));
     console.log(`Saved reviews to ${reviewsPath}`);
   }
 
