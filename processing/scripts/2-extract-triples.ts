@@ -97,15 +97,6 @@ const extractFromText = async (
   return result.text;
 };
 
-const N3_PREFIXES = `@prefix game: <urn:game:> .
-@prefix review: <urn:review:> .
-@prefix prop: <urn:prop:> .
-@prefix type: <urn:type:> .
-@prefix obj: <urn:obj:> .
-@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
-`;
-
 const triplesDir = `${import.meta.dirname}/../../data/triples`;
 const infoDir = `${import.meta.dirname}/../../data/info`;
 const reviewsDir = `${import.meta.dirname}/../../data/reviews`;
@@ -180,22 +171,6 @@ for (const game of games) {
   }
   await queue.onIdle();
 
-  // combine all parts into single file
-  const partFiles = new Bun.Glob('*.n3');
-  const parts: string[] = [];
-  for await (const file of partFiles.scan(gameDir)) {
-    const content = await Bun.file(`${gameDir}/${file}`).text();
-    parts.push(content);
-  }
-  const combined = `${N3_PREFIXES}\n${parts.join('\n\n')}`;
-  const tripleCount = combined
-    .split('\n')
-    .filter((l) => l.trim().endsWith('.')).length;
-  console.log(`Total ~${tripleCount} triples for ${game.name}`);
-
-  const triplesPath = `${triplesDir}/${game.appId}.n3`;
-  await Bun.write(triplesPath, combined);
-  console.log(`Saved combined triples to ${triplesPath}`);
 }
 
 console.log('\nDone!');
