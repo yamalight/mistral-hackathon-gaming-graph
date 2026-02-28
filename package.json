@@ -7,6 +7,7 @@
     "dev": "bun --hot src/index.ts",
     "start": "NODE_ENV=production bun src/index.ts",
     "build": "bun run build.ts && cp data/kg/enriched.ttl dist/",
+    "exoframe:deploy": "bun run build && cp exoframe.json dist/ && bunx exoframe deploy dist/ -u -vvv",
     "lint": "bunx biome check .",
     "lint:fix": "bunx biome check --write ."
   },
