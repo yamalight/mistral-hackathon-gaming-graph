@@ -1,3 +1,4 @@
+import PQueue from 'p-queue';
 import type { SteamReview } from 'processing/types';
 import { games } from '../config.ts';
 import { generateText } from '../llm/index.ts';
@@ -153,26 +154,31 @@ for (const game of games) {
     `Reviews: ${reviews.length} total -> ${cleaned.length} after cleaning`,
   );
 
+  const queue = new PQueue({ concurrency: 6 });
   for (let i = 0; i < cleaned.length; i++) {
     const r = cleaned[i] as SteamReview;
-    const reviewPath = `${gameDir}/review-${r.recommendationid}.n3`;
-    if (await Bun.file(reviewPath).exists()) {
+    const idx = i + 1;
+    queue.add(async () => {
+      const reviewPath = `${gameDir}/review-${r.recommendationid}.n3`;
+      if (await Bun.file(reviewPath).exists()) {
+        console.log(
+          `Review ${idx}/${cleaned.length} (${r.recommendationid}) already exists, skipping`,
+        );
+        return;
+      }
       console.log(
-        `Review ${i + 1}/${cleaned.length} (${r.recommendationid}) already exists, skipping`,
+        `Extracting from review ${idx}/${cleaned.length} (${r.recommendationid})...`,
       );
-      continue;
-    }
-    console.log(
-      `Extracting from review ${i + 1}/${cleaned.length} (${r.recommendationid})...`,
-    );
-    const n3 = await extractFromText(
-      game.name,
-      `review:${r.recommendationid}`,
-      r.review,
-    );
-    await Bun.write(reviewPath, n3);
-    console.log(`Saved to ${reviewPath}`);
+      const n3 = await extractFromText(
+        game.name,
+        `review:${r.recommendationid}`,
+        r.review,
+      );
+      await Bun.write(reviewPath, n3);
+      console.log(`Saved to ${reviewPath}`);
+    });
   }
+  await queue.onIdle();
 
   // combine all parts into single file
   const partFiles = new Bun.Glob('*.n3');
