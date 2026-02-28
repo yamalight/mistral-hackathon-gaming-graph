@@ -1,5 +1,6 @@
 import N3 from 'n3';
 import PQueue from 'p-queue';
+import { mkdir } from 'node:fs/promises';
 import { generateObject, z } from '../llm/index.ts';
 
 // ── Prefixes ──────────────────────────────────────────────────────────
@@ -32,7 +33,28 @@ const URN = {
 };
 
 const kgDir = `${import.meta.dirname}/../../data/kg`;
+const cacheDir = `${kgDir}/enrich-cache`;
+await mkdir(cacheDir, { recursive: true });
 const df = N3.DataFactory;
+
+// ── Cache helper ─────────────────────────────────────────────────────
+async function cachedGenerate<T>(
+  key: string,
+  input: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const path = `${cacheDir}/${key}.json`;
+  try {
+    const cached = await Bun.file(path).json();
+    if (cached.input === input) {
+      console.log(`    (cached: ${key})`);
+      return cached.output as T;
+    }
+  } catch {}
+  const output = await fn();
+  await Bun.write(path, JSON.stringify({ input, output }, null, 2));
+  return output;
+}
 
 // ── Step 1: Load merged.ttl ──────────────────────────────────────────
 console.log('Step 1: Loading merged.ttl...');
@@ -188,7 +210,7 @@ for (const quad of store) {
   }
 }
 
-const queue = new PQueue({ concurrency: 3 });
+const queue = new PQueue({ concurrency: 6 });
 
 for (let i = 0; i < batches.length; i++) {
   const batch = batches[i]!;
@@ -211,13 +233,7 @@ for (let i = 0; i < batches.length; i++) {
       })
       .join('\n');
 
-    try {
-      const result = await generateObject({
-        schema: enrichmentSchema,
-        messages: [
-          {
-            role: 'user',
-            content: `You are enriching a gaming knowledge graph. Below are entities that need enrichment with factual relationships.
+    const promptContent = `You are enriching a gaming knowledge graph. Below are entities that need enrichment with factual relationships.
 
 ENTITIES:
 ${entityDescriptions}
@@ -237,10 +253,16 @@ RULES:
 6. Focus on meaningful relationships that add real knowledge to the graph
 7. Do NOT add trivial or obvious relationships
 
-Return a JSON object with an "enrichments" array.`,
-          },
-        ],
-      });
+Return a JSON object with an "enrichments" array.`;
+
+    try {
+      const cacheKey = `enrich-batch-${String(batchIdx).padStart(4, '0')}`;
+      const result = await cachedGenerate(cacheKey, promptContent, () =>
+        generateObject({
+          schema: enrichmentSchema,
+          messages: [{ role: 'user', content: promptContent }],
+        }),
+      );
 
       allEnrichments.push(...result.enrichments);
       console.log(
