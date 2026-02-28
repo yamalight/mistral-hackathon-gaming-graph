@@ -1,0 +1,15 @@
+export const games = [
+  { name: "RimWorld", appId: "294100" },
+  { name: "Dwarf Fortress", appId: "975370" },
+  { name: "No Man's Sky", appId: "275850" },
+  { name: "Cyberpunk 2077", appId: "1091500" },
+  { name: "Hades", appId: "1145360" },
+  { name: "Disco Elysium", appId: "632470" },
+  { name: "Baldur's Gate 3", appId: "1086940" },
+  { name: "Terraria", appId: "105600" },
+  { name: "The Witcher 3: Wild Hunt", appId: "292030" },
+  { name: "Elden Ring", appId: "1245620" },
+  { name: "Kunitsu-Gami", appId: "2510710" },
+  { name: "Snacko", appId: "1125510" },
+  { name: "Doll Nest", appId: "1839430" },
+];
