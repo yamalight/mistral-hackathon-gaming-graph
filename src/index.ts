@@ -5,7 +5,7 @@ const server = serve({
   routes: {
     "/*": index,
 
-    "/data/enriched.ttl": async () => {
+    "/enriched.ttl": async () => {
       const file = Bun.file("data/kg/enriched.ttl");
       return new Response(file, {
         headers: { "Content-Type": "text/turtle; charset=utf-8" },

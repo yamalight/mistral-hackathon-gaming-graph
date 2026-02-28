@@ -35,7 +35,7 @@ export async function loadStore(): Promise<Store> {
   if (cachedStore) return cachedStore;
 
   const t0 = performance.now();
-  const res = await fetch("/data/enriched.ttl");
+  const res = await fetch("/enriched.ttl");
   const ttl = await res.text();
   const t1 = performance.now();
   console.log(`TTL fetched in ${(t1 - t0).toFixed(0)}ms (${(ttl.length / 1024).toFixed(0)}KB)`);

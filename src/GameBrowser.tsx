@@ -103,31 +103,15 @@ function ObjectPopover({ node, onClose }: { node: GraphNode; onClose: () => void
 
 export function GameBrowser() {
   const [selectedSlug, setSelectedSlug] = useState<string>(gameSlugs[0] ?? "");
-  const [popoverNode, setPopoverNode] = useState<{ node: GraphNode; anchor: DOMRect } | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [popoverKey, setPopoverKey] = useState<string | null>(null);
 
   const detail = useMemo<NodeDetail | null>(() => {
     if (!selectedSlug) return null;
     return getNodeDetail(GAME_PREFIX + selectedSlug);
   }, [selectedSlug]);
 
-  function handleObjectClick(node: GraphNode, e: React.MouseEvent) {
-    const rect = (e.target as HTMLElement).getBoundingClientRect();
-    const containerRect = containerRef.current?.getBoundingClientRect();
-    if (!containerRect) return;
-    setPopoverNode({
-      node,
-      anchor: new DOMRect(
-        rect.left - containerRect.left,
-        rect.bottom - containerRect.top + 4,
-        rect.width,
-        rect.height,
-      ),
-    });
-  }
-
   return (
-    <div ref={containerRef} className="relative flex h-full flex-col overflow-hidden">
+    <div className="relative flex h-full flex-col overflow-hidden">
       {/* Game selector */}
       <div className="border-b border-slate-800 p-4">
         <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
@@ -135,7 +119,7 @@ export function GameBrowser() {
         </label>
         <select
           value={selectedSlug}
-          onChange={(e) => { setSelectedSlug(e.target.value); setPopoverNode(null); }}
+          onChange={(e) => { setSelectedSlug(e.target.value); setPopoverKey(null); }}
           className="w-full max-w-md rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
         >
           {gameSlugs.map((slug) => (
@@ -193,18 +177,25 @@ export function GameBrowser() {
                       <div className="flex flex-wrap gap-1.5">
                         {targets.map((target) => {
                           const targetColor = typeColors[target.type] || typeColors.default;
+                          const key = `${direction}:${predicate}:${target.id}`;
                           return (
-                            <button
-                              key={target.id}
-                              onClick={(e) => handleObjectClick(target, e)}
-                              className="rounded px-2 py-1 text-xs cursor-pointer hover:brightness-125 transition-all"
-                              style={{
-                                backgroundColor: targetColor + "18",
-                                color: targetColor,
-                              }}
-                            >
-                              {target.label}
-                            </button>
+                            <span key={target.id} className="relative">
+                              <button
+                                onClick={() => setPopoverKey(popoverKey === key ? null : key)}
+                                className="rounded px-2 py-1 text-xs cursor-pointer hover:brightness-125 transition-all"
+                                style={{
+                                  backgroundColor: targetColor + "18",
+                                  color: targetColor,
+                                }}
+                              >
+                                {target.label}
+                              </button>
+                              {popoverKey === key && (
+                                <div className="absolute left-0 top-full mt-1 z-50">
+                                  <ObjectPopover node={target} onClose={() => setPopoverKey(null)} />
+                                </div>
+                              )}
+                            </span>
                           );
                         })}
                       </div>
@@ -217,12 +208,6 @@ export function GameBrowser() {
         </div>
       )}
 
-      {/* Popover */}
-      {popoverNode && (
-        <div style={{ position: "absolute", left: popoverNode.anchor.x, top: popoverNode.anchor.y }}>
-          <ObjectPopover node={popoverNode.node} onClose={() => setPopoverNode(null)} />
-        </div>
-      )}
     </div>
   );
 }
