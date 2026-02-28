@@ -1,21 +1,32 @@
-# bun-react-tailwind-template
+# Gaming Knowledge Graphs
 
-To install dependencies:
+A hackathon project that builds knowledge graphs from Steam game reviews and marketing data, then lets you explore and query them visually.
+
+## How it works
+
+1. **Fetch reviews** — Pull user reviews for a game from Steam
+2. **Sample top 50** — Select the 50 longest reviews for richer content
+3. **Extract triples** — Use an LLM to extract subject-predicate-object triples from reviews and marketing data (label, description, source)
+4. **Merge into a knowledge graph** — Combine triples from all reviews into a single unified KG
+5. **Auto-cleanup schema** — Automatically normalize and deduplicate the schema for each KG
+6. **Enrich with LLM knowledge** — Augment the graph with additional facts the LLM already knows
+7. **Visualize** — Render the KG as an interactive force-directed graph
+8. **Query** — Query the graph using N3 and a query plugin
+
+## Setup
 
 ```bash
 bun install
 ```
 
-To start a development server:
+## Development
 
 ```bash
 bun dev
 ```
 
-To run for production:
+## Production
 
 ```bash
 bun start
 ```
-
-This project was created using `bun init` in bun v1.3.10. [Bun](https://bun.com) is a fast all-in-one JavaScript runtime.
