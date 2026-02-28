@@ -157,10 +157,13 @@ export function getFullGraph(): GraphData {
     }
   }
 
-  // Keep game nodes + nodes connected to 2+ games
+  // Keep primary game nodes + non-game nodes connected to 2+ games
   const keepNodes = new Set<string>(gameIds);
   for (const [nodeId, games] of gameConnections) {
-    if (games.size >= 2) keepNodes.add(nodeId);
+    if (games.size < 2) continue;
+    const node = nodes.get(nodeId);
+    if (node?.type === "game" && !gameIds.has(nodeId)) continue;
+    keepNodes.add(nodeId);
   }
 
   const graphNodes = new Map<string, GraphNode>();
@@ -388,6 +391,17 @@ export function getStats(): { typeCounts: [string, number][]; predicateCounts: [
     typeCounts: [...typeCounts.entries()].sort((a, b) => b[1] - a[1]),
     predicateCounts: [...predicateCounts.entries()].sort((a, b) => b[1] - a[1]),
   };
+}
+
+export function getGameConnectedNodes(gameId: string): Set<string> {
+  const store = getStore();
+  const result = new Set<string>();
+  for (const quad of store.getQuads(gameId, null, null, null)) {
+    if (SKIP_PREDICATES.has(quad.predicate.value)) continue;
+    if (quad.object.termType !== "NamedNode") continue;
+    result.add(quad.object.value);
+  }
+  return result;
 }
 
 export { cachedStore as store };

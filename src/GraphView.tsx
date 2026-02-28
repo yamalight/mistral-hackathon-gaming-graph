@@ -26,9 +26,11 @@ interface GraphViewProps {
   hiddenTypes: Set<string>;
   selectedNode: string | null;
   onSelectNode: (nodeId: string | null) => void;
+  highlightedNodes?: Set<string>;
+  hiddenNodes?: Set<string>;
 }
 
-export function GraphView({ graphData, hiddenTypes, selectedNode, onSelectNode }: GraphViewProps) {
+export function GraphView({ graphData, hiddenTypes, selectedNode, onSelectNode, highlightedNodes, hiddenNodes }: GraphViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const simRef = useRef<ReturnType<typeof forceSimulation<SimNode>> | null>(null);
   const transformRef = useRef(zoomIdentity);
@@ -38,6 +40,10 @@ export function GraphView({ graphData, hiddenTypes, selectedNode, onSelectNode }
   const draggedRef = useRef<SimNode | null>(null);
   const selectedRef = useRef<string | null>(selectedNode);
   selectedRef.current = selectedNode;
+  const highlightedRef = useRef<Set<string> | undefined>(highlightedNodes);
+  highlightedRef.current = highlightedNodes;
+  const hiddenNodesRef = useRef<Set<string> | undefined>(hiddenNodes);
+  hiddenNodesRef.current = hiddenNodes;
 
   // Filter data based on hidden types
   const filteredData = useMemo(() => {
@@ -67,16 +73,36 @@ export function GraphView({ graphData, hiddenTypes, selectedNode, onSelectNode }
     ctx.translate(t.x, t.y);
     ctx.scale(t.k, t.k);
 
+    const hidden = hiddenNodesRef.current;
+    const highlighted = highlightedRef.current;
+    const hasHighlight = highlighted && highlighted.size > 0;
+
+    // Build hovered neighborhood set
+    const hoverNeighbors = new Set<string>();
+    if (hovered) {
+      hoverNeighbors.add(hovered.id);
+      for (const link of links) {
+        if (link.source === hovered) hoverNeighbors.add(link.target.id);
+        else if (link.target === hovered) hoverNeighbors.add(link.source.id);
+      }
+    }
+
     // Draw links
     for (const link of links) {
       const s = link.source;
       const e = link.target;
+      if (hidden && (hidden.has(s.id) || hidden.has(e.id))) continue;
       const color = predicateColors[link.predicate] || predicateColors.default;
+      const linkTouchesHighlight = hasHighlight && (highlighted.has(s.id) || highlighted.has(e.id));
+      const linkDimmedByHighlight = hasHighlight && !linkTouchesHighlight;
+      const linkTouchesHover = hovered && (s === hovered || e === hovered);
+      const linkDimmedByHover = hovered && !linkTouchesHover;
+      const dimmed = linkDimmedByHighlight || linkDimmedByHover;
       ctx.beginPath();
       ctx.moveTo(s.x, s.y);
       ctx.lineTo(e.x, e.y);
-      ctx.strokeStyle = color + "66";
-      ctx.lineWidth = 0.5;
+      ctx.strokeStyle = color + (dimmed ? "15" : linkTouchesHover ? "aa" : "66");
+      ctx.lineWidth = linkTouchesHover ? 1 : 0.5;
       ctx.stroke();
 
       // Arrow
@@ -95,50 +121,97 @@ export function GraphView({ graphData, hiddenTypes, selectedNode, onSelectNode }
         ctx.lineTo(ax - arrowLen * Math.cos(angle - 0.4), ay - arrowLen * Math.sin(angle - 0.4));
         ctx.moveTo(ax, ay);
         ctx.lineTo(ax - arrowLen * Math.cos(angle + 0.4), ay - arrowLen * Math.sin(angle + 0.4));
-        ctx.strokeStyle = color + "88";
-        ctx.lineWidth = 0.8;
+        ctx.strokeStyle = color + (dimmed ? "25" : linkTouchesHover ? "cc" : "88");
+        ctx.lineWidth = linkTouchesHover ? 1.2 : 0.8;
         ctx.stroke();
       }
     }
 
     // Draw nodes
     for (const node of nodes) {
+      if (hidden && hidden.has(node.id)) continue;
       const r = nodeRadius(node);
       const color = typeColors[node.type] || "#94a3b8";
       const isSelected = node.id === selectedRef.current;
       const isHovered = node === hovered;
+      const isHoverNeighbor = hovered && hoverNeighbors.has(node.id);
+      const isHighlighted = hasHighlight && highlighted.has(node.id);
+      const isDimmedByHighlight = hasHighlight && !isHighlighted && node.type !== "game";
+      const isDimmedByHover = hovered && !isHoverNeighbor;
+      const isDimmed = isDimmedByHighlight || isDimmedByHover;
 
       ctx.beginPath();
       ctx.arc(node.x, node.y, r, 0, 2 * Math.PI);
-      ctx.fillStyle = isSelected ? "#fff" : color;
+      ctx.fillStyle = isSelected ? "#fff" : isDimmed ? color + "25" : color;
       ctx.fill();
 
-      if (isSelected || isHovered) {
+      if (isHighlighted) {
+        ctx.strokeStyle = "#fbbf24";
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, r + 3, 0, 2 * Math.PI);
+        ctx.strokeStyle = "#fbbf2444";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else if (isSelected || isHovered) {
         ctx.strokeStyle = "#fff";
         ctx.lineWidth = 2;
         ctx.stroke();
       }
-
-      // Labels for game nodes, hovered, or selected
-      if (node.type === "game" || isHovered || isSelected) {
-        ctx.font = node.type === "game" ? "bold 10px sans-serif" : "9px sans-serif";
-        ctx.fillStyle = "#e2e8f0";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "top";
-        ctx.fillText(node.label, node.x, node.y + r + 3);
-      }
     }
 
-    // Hovered link label
+    // Draw labels (on top of all nodes)
+    for (const node of nodes) {
+      if (hidden && hidden.has(node.id)) continue;
+      const r = nodeRadius(node);
+      const isSelected = node.id === selectedRef.current;
+      const isHovered = node === hovered;
+      const isHoverNeighbor = hovered && hoverNeighbors.has(node.id);
+      const isHighlighted = hasHighlight && highlighted.has(node.id);
+      const isDimmedByHighlight = hasHighlight && !isHighlighted && node.type !== "game";
+      const isDimmedByHover = hovered && !isHoverNeighbor;
+      const isDimmed = isDimmedByHighlight || isDimmedByHover;
+      const showLabel = node.type === "game" || isHovered || isSelected || isHighlighted || isHoverNeighbor;
+
+      if (!showLabel) continue;
+
+      const fontSize = isHovered ? 13 : isHoverNeighbor ? 11 : node.type === "game" ? 11 : 10;
+      const bold = node.type === "game" || isHovered;
+      ctx.font = `${bold ? "bold " : ""}${fontSize}px sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+
+      // Background behind label
+      const labelY = node.y + r + 4;
+      const metrics = ctx.measureText(node.label);
+      const pad = 3;
+      ctx.fillStyle = isDimmed ? "#0f111780" : "#0f1117cc";
+      ctx.fillRect(
+        node.x - metrics.width / 2 - pad,
+        labelY - 1,
+        metrics.width + pad * 2,
+        fontSize + pad * 2 - 1,
+      );
+
+      ctx.fillStyle = isDimmed ? "#e2e8f030" : "#e2e8f0";
+      ctx.fillText(node.label, node.x, labelY);
+    }
+
+    // Hovered link labels (drawn last, on top)
     if (hovered) {
       for (const link of links) {
         if (link.source === hovered || link.target === hovered) {
           const mx = (link.source.x + link.target.x) / 2;
           const my = (link.source.y + link.target.y) / 2;
-          ctx.font = "8px sans-serif";
-          ctx.fillStyle = "#94a3b8";
+          ctx.font = "10px sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
+          const metrics = ctx.measureText(link.predicate);
+          const pad = 3;
+          ctx.fillStyle = "#0f1117dd";
+          ctx.fillRect(mx - metrics.width / 2 - pad, my - 6 - pad, metrics.width + pad * 2, 12 + pad * 2);
+          ctx.fillStyle = "#cbd5e1";
           ctx.fillText(link.predicate, mx, my);
         }
       }
@@ -187,10 +260,10 @@ export function GraphView({ graphData, hiddenTypes, selectedNode, onSelectNode }
     const gameSimNodes = simNodes.filter((n) => n.type === "game");
 
     const sim = forceSimulation(simNodes)
-      .force("link", forceLink<SimNode, SimLink>(simLinks).id((d) => d.id).distance(10))
-      .force("charge", forceManyBody().strength(-5))
+      .force("link", forceLink<SimNode, SimLink>(simLinks).id((d) => d.id).distance(15))
+      .force("charge", forceManyBody().strength(-12))
       .force("center", forceCenter(0, 0))
-      .force("collision", forceCollide<SimNode>().radius((d) => nodeRadius(d) + 1))
+      .force("collision", forceCollide<SimNode>().radius((d) => nodeRadius(d) + 5).iterations(2))
       .on("tick", () => {
         // Push game nodes outside all non-game nodes
         let maxNonGame = 0;
@@ -320,10 +393,10 @@ export function GraphView({ graphData, hiddenTypes, selectedNode, onSelectNode }
     };
   }, [filteredData, onSelectNode]);
 
-  // Redraw when selectedNode changes (just repaint, no simulation restart)
+  // Redraw when selectedNode, highlightedNodes, or hiddenNodes changes (just repaint, no simulation restart)
   useEffect(() => {
     draw();
-  }, [selectedNode]);
+  }, [selectedNode, highlightedNodes, hiddenNodes]);
 
   return (
     <div className="relative h-full w-full">

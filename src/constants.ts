@@ -72,6 +72,7 @@ export const exampleQueries = [
     query: `SELECT ?game ?genre ?genreLabel WHERE {
   ?game prop:has-genre ?genre .
   ?genre rdfs:label ?genreLabel .
+  FILTER(STRSTARTS(STR(?game), "urn:game:"))
 }`,
   },
   {
