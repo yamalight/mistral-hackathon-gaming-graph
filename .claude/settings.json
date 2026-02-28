@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": ["Bash(bunx biome:*)"]
+  },
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true
+  }
+}
