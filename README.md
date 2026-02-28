@@ -10,8 +10,8 @@ A hackathon project that builds knowledge graphs from Steam game reviews and mar
 4. [x] **Merge into a knowledge graph** — Combine triples from all reviews into a single unified KG
 5. [x] **Auto-cleanup schema** — Automatically normalize and deduplicate the schema for each KG
 6. [x] **Enrich with LLM knowledge** — Augment the graph with additional facts the LLM already knows
-7. [ ] **Visualize** — Render the KG as an interactive force-directed graph
-8. [ ] **Query** — Query the graph using N3 and a query plugin
+7. [x] **Visualize** — Render the KG as an interactive force-directed graph
+8. [x] **Query** — Query the graph using N3 and a query plugin
 
 ## Setup
 
