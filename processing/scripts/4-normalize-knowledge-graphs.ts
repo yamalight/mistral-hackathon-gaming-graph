@@ -1,4 +1,5 @@
 import N3 from 'n3';
+import { mkdir } from 'node:fs/promises';
 import PQueue from 'p-queue';
 import { games } from '../config.ts';
 import { generateObject, z } from '../llm/index.ts';
@@ -39,6 +40,27 @@ const gameSlug = (name: string) =>
 const gameSlugSet = new Set(games.map((g) => gameSlug(g.name)));
 
 const kgDir = `${import.meta.dirname}/../../data/kg`;
+const cacheDir = `${kgDir}/cache`;
+await mkdir(cacheDir, { recursive: true });
+
+// ── LLM cache: saves input+output to JSON, reuses on matching input ──
+async function cachedGenerate<T>(
+  key: string,
+  input: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const path = `${cacheDir}/${key}.json`;
+  try {
+    const cached = await Bun.file(path).json();
+    if (cached.input === input) {
+      console.log(`    (cached: ${key})`);
+      return cached.output as T;
+    }
+  } catch {}
+  const output = await fn();
+  await Bun.write(path, JSON.stringify({ input, output }, null, 2));
+  return output;
+}
 
 // ── Step 1: Load all TTL files into one N3.Store ──────────────────────
 console.log('Step 1: Loading all TTL files...');
@@ -152,21 +174,20 @@ const typeMappingSchema = z.object({
   ),
 });
 
-const typeResult = await generateObject({
-  schema: typeMappingSchema,
-  messages: [
-    {
-      role: 'user',
-      content: `Here are all entity types in a gaming knowledge graph with frequencies and example entities for each:
+const typePrompt = `Here are all entity types in a gaming knowledge graph with frequencies and example entities for each:
 
 ${typeInput}
 
 Merge synonymous or overlapping types into canonical forms. You decide what the canonical types should be — just ensure the final set is coherent, non-overlapping, and covers all the data. Every type listed above must appear exactly once as a "from" value. Types that are already good canonical forms should map to themselves.
 
-Return a JSON object with a "mappings" array where each entry has "from" (original type) and "to" (canonical type).`,
-    },
-  ],
-});
+Return a JSON object with a "mappings" array where each entry has "from" (original type) and "to" (canonical type).`;
+
+const typeResult = await cachedGenerate('type-normalization', typePrompt, () =>
+  generateObject({
+    schema: typeMappingSchema,
+    messages: [{ role: 'user', content: typePrompt }],
+  }),
+);
 const typeMappings = new Map(typeResult.mappings.map((m) => [m.from, m.to]));
 const canonicalTypes = new Set(typeMappings.values());
 console.log(
@@ -180,22 +201,43 @@ const predInput = [...predCounts.entries()]
   .map(([p, count]) => `${p} (${count}x)`)
   .join('\n');
 
-const predResult = await generateObject({
-  schema: typeMappingSchema, // same schema
-  messages: [
-    {
-      role: 'user',
-      content: `Here are all predicates used in a gaming knowledge graph with frequencies:
+const predPrompt = `Here are all predicates used in a gaming knowledge graph with frequencies:
 
 ${predInput}
 
 Merge synonymous predicates into canonical forms. You decide the canonical set — just ensure it's coherent and non-overlapping. Every predicate listed above must appear exactly once as a "from" value. Predicates that are already good canonical forms should map to themselves.
 
-Return a JSON object with a "mappings" array where each entry has "from" (original predicate) and "to" (canonical predicate).`,
-    },
-  ],
-});
+CRITICAL: Do NOT merge predicates that have opposite directions. In RDF triples (subject predicate object), the direction matters:
+- "supported-by" (subject is supported BY object) is the REVERSE of "supports" (subject supports object) — do NOT merge these
+- "inspired" (subject inspired object) is the REVERSE of "inspired-by" (subject was inspired BY object) — do NOT merge these
+- "co-developed-with" (collaboration) is NOT the same as "developed-using" (tool/engine usage) — do NOT merge these
+- Only merge predicates that truly mean the same thing in the same direction (e.g. "has-feature" and "features" are the same)
+
+Return a JSON object with a "mappings" array where each entry has "from" (original predicate) and "to" (canonical predicate).`;
+
+const predResult = await cachedGenerate(
+  'predicate-normalization',
+  predPrompt,
+  () =>
+    generateObject({
+      schema: typeMappingSchema,
+      messages: [{ role: 'user', content: predPrompt }],
+    }),
+);
 const predMappings = new Map(predResult.mappings.map((m) => [m.from, m.to]));
+
+// Fix direction-reversing predicate merges
+// "developed" (active: X developed Y) must NOT become "developed-by" (passive: X developed-by Y)
+const predDirectionFixes: Record<string, string> = {
+  developed: 'developed',
+  'developed-with': 'co-developed-with',
+};
+for (const [from, to] of Object.entries(predDirectionFixes)) {
+  if (predMappings.has(from)) {
+    predMappings.set(from, to);
+  }
+}
+
 const canonicalPreds = new Set(predMappings.values());
 console.log(
   `    ${predCounts.size} predicates → ${canonicalPreds.size} canonical predicates`,
@@ -203,10 +245,8 @@ console.log(
 
 // ── Call 3: Entity Synonym Groups ──
 console.log('  3c: Entity synonym detection...');
-const entityEntries = [...entityLabels.entries()].map(([id, labels]) => ({
-  id,
-  labels: labels.join('; '),
-}));
+const entityEntries = [...entityLabels.entries()]
+  .map(([id, labels]) => ({ id, labels: labels.join('; ') }));
 
 const synonymSchema = z.object({
   synonyms: z.array(
@@ -217,53 +257,120 @@ const synonymSchema = z.object({
   ),
 });
 
-const batchSize = 500;
-const batches: Array<typeof entityEntries> = [];
-for (let i = 0; i < entityEntries.length; i += batchSize) {
-  batches.push(entityEntries.slice(i, i + batchSize));
+// Group entities by their longest word (stem) so potential synonyms
+// like "exploration", "space-exploration", "exploration-game" are together
+const stemOf = (id: string) => {
+  const words = id.split('-');
+  return words.reduce((a, b) => (a.length >= b.length ? a : b));
+};
+
+const stemGroups = new Map<string, typeof entityEntries>();
+for (const entry of entityEntries) {
+  const stem = stemOf(entry.id);
+  const group = stemGroups.get(stem) ?? [];
+  group.push(entry);
+  stemGroups.set(stem, group);
 }
 
-const synonymGroups: Array<{ canonical: string; aliases: string[] }> = [];
-const queue = new PQueue({ concurrency: 3 });
+// Pack stem groups into batches, keeping each group intact
+const batchSize = 500;
+const synonymBatches: Array<typeof entityEntries> = [];
+let currentBatch: typeof entityEntries = [];
+for (const group of stemGroups.values()) {
+  if (currentBatch.length + group.length > batchSize && currentBatch.length > 0) {
+    synonymBatches.push(currentBatch);
+    currentBatch = [];
+  }
+  currentBatch.push(...group);
+}
+if (currentBatch.length > 0) synonymBatches.push(currentBatch);
 
-for (let i = 0; i < batches.length; i++) {
-  const batch = batches[i]!;
-  const batchIdx = i + 1;
-  queue.add(async () => {
+console.log(
+  `    ${entityEntries.length} entities → ${stemGroups.size} stem groups → ${synonymBatches.length} batches`,
+);
+
+const synonymPromptText = `Find groups that refer to the EXACT SAME concept (e.g. spelling variants, abbreviations, singular/plural, hyphenation differences) and pick a canonical ID for each group.
+
+STRICT RULES — do NOT merge:
+- Sub-types with parent types (e.g. "side-quests" and "quests" are DIFFERENT, "dark-atmosphere" and "atmosphere" are DIFFERENT)
+- Qualified/modified concepts with the base concept (e.g. "steep-learning-curve" ≠ "learning-curve", "clunky-crafting-system" ≠ "crafting-system")
+- Criticisms with features (e.g. "missing-dialogue-options" ≠ "dialogue-options", "no-expansions" ≠ "expansions")
+- Specific games/products with generic concepts (e.g. "racing" ≠ a specific racing game)
+- Entities that just share a common word (e.g. "hidden-items" ≠ "hidden-npcs" ≠ "hidden-paths")
+- An entity with itself — never include an entity as its own alias
+
+ONLY merge when two IDs are genuinely interchangeable names for the same thing. When in doubt, do NOT merge.
+
+Return a JSON object with a "synonyms" array where each entry has "canonical" (the best ID to keep) and "aliases" (array of OTHER IDs that should be merged into the canonical one). If no synonyms exist in this batch, return an empty array.`;
+
+const synonymGroups: Array<{ canonical: string; aliases: string[] }> = [];
+const synonymQueue = new PQueue({ concurrency: 6 });
+for (let i = 0; i < synonymBatches.length; i++) {
+  const batchIdx = i;
+  synonymQueue.add(async () => {
+    const batch = synonymBatches[batchIdx]!;
     console.log(
-      `    Batch ${batchIdx}/${batches.length} (${batch.length} entities)...`,
+      `    Batch ${batchIdx + 1}/${synonymBatches.length} (${batch.length} entities)...`,
     );
     const batchInput = batch.map((e) => `${e.id} → ${e.labels}`).join('\n');
 
-    const result = await generateObject({
-      schema: synonymSchema,
-      messages: [
-        {
-          role: 'user',
-          content: `Here are entity IDs and their labels from a gaming knowledge graph:
+    const synonymPrompt = `Here are entity IDs and their labels from a gaming knowledge graph:
 
 ${batchInput}
 
-Find groups that refer to the same concept (e.g. spelling variants, abbreviations, full/short forms, singular/plural) and pick a canonical ID for each group. Only group things that truly mean the same thing — don't merge distinct concepts. If an entity has no synonyms, do not include it.
+${synonymPromptText}`;
 
-Return a JSON object with a "synonyms" array where each entry has "canonical" (the best ID to keep) and "aliases" (array of IDs that should be merged into the canonical one).`,
-        },
-      ],
-    });
+    const result = await cachedGenerate(
+      `synonym-batch-${batchIdx + 1}`,
+      synonymPrompt,
+      () =>
+        generateObject({
+          schema: synonymSchema,
+          messages: [{ role: 'user', content: synonymPrompt }],
+        }),
+    );
     synonymGroups.push(...result.synonyms);
   });
 }
-await queue.onIdle();
+await synonymQueue.onIdle();
+
+// Filter self-references from synonym output
+for (const group of synonymGroups) {
+  group.aliases = group.aliases.filter((a) => a !== group.canonical);
+}
+// Remove empty groups
+const filteredSynonyms = synonymGroups.filter((g) => g.aliases.length > 0);
+console.log(
+  `    LLM returned ${synonymGroups.length} groups, ${filteredSynonyms.length} after filtering self-refs`,
+);
+
+// Hardcoded synonyms the LLM consistently misses
+const hardcodedSynonyms: Array<{ canonical: string; aliases: string[] }> = [
+  { canonical: 'soulslike', aliases: ['souls-like', 'soulsborne', 'soulsborne-like', 'souls-game', 'soulslike-genre', 'soulsborne-games'] },
+  { canonical: 'za-um', aliases: ['zaum', 'za-um-studio', 'zameen-studios'] },
+  { canonical: 'fromsoftware', aliases: ['from-software'] },
+  { canonical: 'science-fiction', aliases: ['sci-fi'] },
+  { canonical: 'exploration', aliases: ['space-exploration'] },
+  { canonical: 'exploration-reward', aliases: ['exploration-rewards'] },
+];
 
 // Build entity remap: alias -> canonical
 const entityRemap = new Map<string, string>();
-for (const group of synonymGroups) {
+for (const group of filteredSynonyms) {
+  for (const alias of group.aliases) {
+    entityRemap.set(alias, group.canonical);
+  }
+}
+// Apply hardcoded synonyms (override LLM if conflicting)
+for (const group of hardcodedSynonyms) {
+  // If the LLM remapped our canonical to something else, undo that
+  entityRemap.delete(group.canonical);
   for (const alias of group.aliases) {
     entityRemap.set(alias, group.canonical);
   }
 }
 console.log(
-  `    Found ${synonymGroups.length} synonym groups, ${entityRemap.size} aliases remapped`,
+  `    Final: ${filteredSynonyms.length + hardcodedSynonyms.length} synonym groups, ${entityRemap.size} aliases remapped`,
 );
 
 // ── Call 4: Multi-Type Resolution ──
@@ -303,44 +410,76 @@ const multiTypeSchema = z.object({
 
 const multiTypeRemap = new Map<string, string>();
 if (multiTyped.length > 0) {
-  // batch into chunks of ~200
-  const mtBatchSize = 200;
-  const mtBatches: Array<typeof multiTyped> = [];
-  for (let i = 0; i < multiTyped.length; i += mtBatchSize) {
-    mtBatches.push(multiTyped.slice(i, i + mtBatchSize));
+  // Group by type combination so entities with the same conflict are resolved together
+  const mtTypeGroups = new Map<string, typeof multiTyped>();
+  for (const entry of multiTyped) {
+    const key = [...entry.types].sort().join('+');
+    const group = mtTypeGroups.get(key) ?? [];
+    group.push(entry);
+    mtTypeGroups.set(key, group);
   }
 
+  // Pack type groups into batches, splitting oversized groups
+  const mtBatchSize = 300;
+  const mtBatches: Array<typeof multiTyped> = [];
+  let mtCurrentBatch: typeof multiTyped = [];
+  for (const group of mtTypeGroups.values()) {
+    // Split large groups into chunks
+    for (let g = 0; g < group.length; g += mtBatchSize) {
+      const chunk = group.slice(g, g + mtBatchSize);
+      if (mtCurrentBatch.length + chunk.length > mtBatchSize && mtCurrentBatch.length > 0) {
+        mtBatches.push(mtCurrentBatch);
+        mtCurrentBatch = [];
+      }
+      mtCurrentBatch.push(...chunk);
+    }
+  }
+  if (mtCurrentBatch.length > 0) mtBatches.push(mtCurrentBatch);
+
+  console.log(
+    `    ${multiTyped.length} entities → ${mtTypeGroups.size} type groups → ${mtBatches.length} batches`,
+  );
+
+  const mtPromptText = `These entities in a gaming knowledge graph were assigned multiple types. For each, pick the single most appropriate type from the listed options.`;
+
+  const mtQueue = new PQueue({ concurrency: 6 });
   for (let i = 0; i < mtBatches.length; i++) {
-    const batch = mtBatches[i]!;
-    console.log(
-      `    Multi-type batch ${i + 1}/${mtBatches.length} (${batch.length} entities)...`,
-    );
+    const batchIdx = i;
+    mtQueue.add(async () => {
+      const batch = mtBatches[batchIdx]!;
+      console.log(
+        `    Batch ${batchIdx + 1}/${mtBatches.length} (${batch.length} entities)...`,
+      );
 
-    const mtInput = batch
-      .map(
-        (e) =>
-          `${e.entity} (labels: ${e.labels}) → types: ${e.types.join(', ')}`,
-      )
-      .join('\n');
+      const mtInput = batch
+        .map(
+          (e) =>
+            `${e.entity} (labels: ${e.labels}) → types: ${e.types.join(', ')}`,
+        )
+        .join('\n');
 
-    const result = await generateObject({
-      schema: multiTypeSchema,
-      messages: [
-        {
-          role: 'user',
-          content: `These entities in a gaming knowledge graph were assigned multiple types. For each, pick the single most appropriate type from the listed options.
+      const mtPrompt = `${mtPromptText}
 
 ${mtInput}
 
-Return a JSON object with a "resolutions" array where each entry has "entity" (the entity ID) and "canonicalType" (the single best type).`,
-        },
-      ],
-    });
+Return a JSON object with a "resolutions" array where each entry has "entity" (the entity ID) and "canonicalType" (the single best type).`;
 
-    for (const r of result.resolutions) {
-      multiTypeRemap.set(r.entity, r.canonicalType);
-    }
+      const mtResult = await cachedGenerate(
+        `multi-type-batch-${batchIdx + 1}`,
+        mtPrompt,
+        () =>
+          generateObject({
+            schema: multiTypeSchema,
+            messages: [{ role: 'user', content: mtPrompt }],
+          }),
+      );
+
+      for (const r of mtResult.resolutions) {
+        multiTypeRemap.set(r.entity, r.canonicalType);
+      }
+    });
   }
+  await mtQueue.onIdle();
 }
 console.log(`    Resolved ${multiTypeRemap.size} multi-typed entities`);
 
@@ -423,16 +562,87 @@ for (const quad of rawStore) {
     obj = quad.object as N3.Literal;
   }
 
+  // Skip self-referencing triples (e.g. sub-type-of self)
+  if (obj.termType === 'NamedNode' && subj.value === obj.value) continue;
+
   outStore.addQuad(df.quad(subj, pred, obj));
 }
 
+// ── Remove inverted triples (e.g. "developer developed-by game") ──
+console.log('  Removing inverted triples...');
+
+// Build a type lookup from the outStore for entity type checking
+const entityTypeMap = new Map<string, string>();
+for (const q of outStore.match(null, df.namedNode(URN.rdfType))) {
+  if (q.object.value.startsWith('urn:type:')) {
+    entityTypeMap.set(q.subject.value, q.object.value.replace('urn:type:', ''));
+  }
+}
+
+// Types that are "creators" (developers, studios, etc.) — they should be subjects of developed-by, not objects
+const creatorTypes = new Set(['developer', 'organization', 'company', 'publisher', 'studio']);
+// Types that are "products" (games, DLC, etc.) — they should be objects of developed-by, not subjects
+const productTypes = new Set(['game', 'game-series', 'game-expansion', 'dlc']);
+
+const invertedPredicates = new Set([
+  URN.prop('developed-by'),
+  URN.prop('published-by'),
+  URN.prop('created-by'),
+]);
+const quadsToRemove: N3.Quad[] = [];
+for (const quad of outStore) {
+  if (!invertedPredicates.has(quad.predicate.value)) continue;
+  if (quad.object.termType !== 'NamedNode') continue;
+
+  const subjType = entityTypeMap.get(quad.subject.value);
+  const objType = entityTypeMap.get(quad.object.value);
+  const objIsGame = quad.object.value.startsWith('urn:game:');
+
+  // Creator developed-by product/game → inverted (should be product developed-by creator)
+  if (subjType && creatorTypes.has(subjType)) {
+    quadsToRemove.push(quad as N3.Quad);
+  }
+  // Non-game-entity developed-by game → inverted
+  else if (!quad.subject.value.startsWith('urn:game:') && objIsGame) {
+    quadsToRemove.push(quad as N3.Quad);
+  }
+  // Anything developed-by a product → inverted (products don't develop things)
+  else if (objType && productTypes.has(objType) && !objIsGame) {
+    quadsToRemove.push(quad as N3.Quad);
+  }
+}
+for (const q of quadsToRemove) {
+  outStore.removeQuad(q);
+}
+console.log(`  Removed ${quadsToRemove.length} inverted triples`);
+
 // ── Normalize labels: Title Case, deduplicate ──
 console.log('  Normalizing labels...');
+// Words that should stay uppercase
+const ACRONYMS = new Set([
+  'DLC', 'NPC', 'RPG', 'VR', 'AR', 'UI', 'UX', 'AI', 'HP', 'MP', 'XP',
+  'QOL', 'PC', 'PS', 'PS3', 'PS4', 'PS5', 'FPS', 'RNG', 'PVP', 'PVE',
+  'MMO', 'MMORPG', 'CRPG', 'ARPG', 'JRPG', 'WRPG', 'FSR', 'DLSS',
+  'HDD', 'SSD', 'GPU', 'CPU', 'RAM', 'HDR', 'RTX', 'AAA', 'OST',
+  'BGM', 'QTE', 'AOE', 'DPS', 'GTA', 'GOG', 'EA', 'ID', '2D', '3D',
+]);
+// Words with special casing
+const SPECIAL_CASE: Record<string, string> = {
+  steamvr: 'SteamVR', fromsoftware: 'FromSoftware', fromsoft: 'FromSoft',
+  playstation: 'PlayStation', xbox: 'Xbox', directx: 'DirectX',
+  openworld: 'OpenWorld', gameplay: 'Gameplay', roguelike: 'Roguelike',
+  roguelite: 'Roguelite', soulslike: 'Soulslike', soulsborne: 'Soulsborne',
+  metroidvania: 'Metroidvania', minecraft: 'Minecraft',
+};
+
 const toTitleCase = (s: string): string =>
-  s.replace(
-    /\w\S*/g,
-    (txt) => txt.charAt(0).toUpperCase() + txt.substring(1).toLowerCase(),
-  );
+  s.replace(/\w\S*/g, (txt) => {
+    const upper = txt.toUpperCase();
+    if (ACRONYMS.has(upper)) return upper;
+    const lower = txt.toLowerCase();
+    if (SPECIAL_CASE[lower]) return SPECIAL_CASE[lower];
+    return txt.charAt(0).toUpperCase() + txt.substring(1).toLowerCase();
+  });
 
 // Collect all labels per subject, then keep one Title Case version
 const labelQuads = outStore.match(null, df.namedNode(URN.rdfsLabel));
@@ -447,14 +657,26 @@ for (const q of labelQuads) {
 for (const q of [...outStore.match(null, df.namedNode(URN.rdfsLabel))]) {
   outStore.removeQuad(q);
 }
+const slugify = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
 for (const [subj, labels] of labelsBySubject) {
-  // pick the first label, Title Case it
   const normalized = new Set<string>();
   for (const label of labels) {
     normalized.add(toTitleCase(label));
   }
-  // deduplicate — keep unique Title-Cased labels (usually just one)
-  const unique = [...normalized].slice(0, 1); // single canonical label
+  // Pick the label whose slug best matches the entity ID, then shortest
+  const entityId = subj.replace(/^urn:obj:/, '');
+  const sorted = [...normalized].sort((a, b) => {
+    const aMatch = slugify(a) === entityId ? 0 : 1;
+    const bMatch = slugify(b) === entityId ? 0 : 1;
+    if (aMatch !== bMatch) return aMatch - bMatch;
+    return a.length - b.length;
+  });
+  const unique = sorted.slice(0, 1);
   for (const label of unique) {
     outStore.addQuad(
       df.namedNode(subj),
