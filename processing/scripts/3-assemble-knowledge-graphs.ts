@@ -1,6 +1,34 @@
 import N3 from 'n3';
 import { games } from '../config.ts';
 
+const MIN_REVIEW_LENGTH = 100;
+
+const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+
+const splitSentences = (text: string): string[] =>
+  [...segmenter.segment(text)].map((s) => s.segment.trim().toLowerCase());
+
+const isRepetitive = (text: string): boolean => {
+  const sentences = splitSentences(text);
+  if (sentences.length < 3) return false;
+  const counts = new Map<string, number>();
+  for (const s of sentences) {
+    counts.set(s, (counts.get(s) ?? 0) + 1);
+  }
+  const maxCount = Math.max(...counts.values());
+  return maxCount / sentences.length > 0.5;
+};
+
+const cleanReviews = (
+  reviews: Array<{ recommendationid: string; review: string }>,
+) => {
+  return reviews
+    .filter((r) => r.review.length >= MIN_REVIEW_LENGTH)
+    .filter((r) => !isRepetitive(r.review))
+    .sort((a, b) => b.review.length - a.review.length)
+    .slice(0, 50);
+};
+
 const N3_PREFIXES = `@prefix game: <urn:game:> .
 @prefix review: <urn:review:> .
 @prefix prop: <urn:prop:> .
@@ -21,6 +49,7 @@ const PREFIXES: Record<string, string> = {
 };
 
 const triplesDir = `${import.meta.dirname}/../../data/triples`;
+const reviewsDir = `${import.meta.dirname}/../../data/reviews`;
 const kgDir = `${import.meta.dirname}/../../data/kg`;
 await Bun.$`mkdir -p ${kgDir}`;
 
@@ -29,12 +58,27 @@ for (const game of games) {
 
   const gameDir = `${triplesDir}/${game.appId}`;
 
+  // build set of allowed filenames from top-50 cleaned reviews
+  const reviewsFile = Bun.file(`${reviewsDir}/${game.appId}.json`);
+  const allowedFiles = new Set<string>(['info.n3']);
+  if (await reviewsFile.exists()) {
+    const reviews = (await reviewsFile.json()) as Array<{
+      recommendationid: string;
+      review: string;
+    }>;
+    const cleaned = cleanReviews(reviews);
+    for (const r of cleaned) {
+      allowedFiles.add(`review-${r.recommendationid}.n3`);
+    }
+  }
+
   const store = new N3.Store();
   const glob = new Bun.Glob('*.n3');
   let fileCount = 0;
   let parseErrors = 0;
 
   for await (const file of glob.scan(gameDir)) {
+    if (!allowedFiles.has(file)) continue;
     const content = await Bun.file(`${gameDir}/${file}`).text();
     const toParse = `${N3_PREFIXES}\n${content}`;
 
